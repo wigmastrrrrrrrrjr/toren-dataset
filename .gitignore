@@ -1,0 +1,8 @@
+data/cache/
+data/by_source/
+data/train.jsonl
+data/train.jsonl.gz
+data/*.tmp
+__pycache__/
+*.pyc
+/tmp/
