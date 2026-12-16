@@ -1,4 +1,9 @@
-# Coding Dataset (offline, internet-sourced)
+# Toren Dataset (offline, internet-sourced coding + knowledge dataset)
+
+A unified dataset for AI training (coding-focused, plus public knowledge), built from public internet sources (Hugging Face datasets + permissive GitHub repos + Wikipedia extracts + a multi-language syntax reference). Built locally so it can be used offline.
+
+**Knowledge window:** 2026 (extending into 2027) — knowledge records are tagged with `knowledge_date: "2026-2027"`.
+
 
 A unified coding dataset for AI training, built from public internet sources (Hugging Face datasets + permissive GitHub repos). Built locally so it can be used offline.
 

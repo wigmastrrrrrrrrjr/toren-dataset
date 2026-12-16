@@ -22,7 +22,7 @@ Usage:
   python3 build_dataset.py --limit 1000     # smoke test per source
 Env: GITHUB_TOKEN (optional, raises GitHub rate limits)
 """
-import argparse, hashlib, json, os, re, sys, tarfile, time, urllib.request, urllib.error
+import argparse, hashlib, json, os, re, sys, tarfile, time, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -85,7 +85,7 @@ def dedup_key(instruction, code):
     return hashlib.sha256(norm.encode("utf-8", "ignore")).hexdigest()
 
 def emit(out, seen, stats, *, source, source_url, license_, type_, language,
-         instruction="", input_="", code="", tests="", url=""):
+         instruction="", input_="", code="", tests="", url="", knowledge_date=""):
     code = trunc((code or "").strip(), MAX_CODE)
     instruction = trunc((instruction or "").strip(), MAX_INSTRUCTION)
     if not code or len(code) < 3:
@@ -101,9 +101,12 @@ def emit(out, seen, stats, *, source, source_url, license_, type_, language,
     seen.add(k)
     rec = {"id": make_id(source, instruction, code), "source": source,
            "source_url": source_url, "license": license_, "type": type_,
-           "language": norm_lang(language, code), "instruction": instruction,
+           "language": norm_lang(language, code) if type_ != "knowledge" else (language or "text"),
+           "instruction": instruction,
            "input": trunc(input_ or "", MAX_INSTRUCTION), "code": code,
            "tests": trunc(tests or "", MAX_TESTS), "url": url or ""}
+    if knowledge_date:
+        rec["knowledge_date"] = knowledge_date
     out.write(json.dumps(rec, ensure_ascii=False) + "\n")
     stats["kept"] += 1
     stats["langs"][rec["language"]] = stats["langs"].get(rec["language"], 0) + 1
@@ -344,6 +347,38 @@ GITHUB_REPOS = [
   ("expressjs/express", "master", "MIT"),
   ("vuejs/core", "main", "MIT"),
   ("cli/cli", "trunk", "MIT"),
+  # web / HTML / CSS / JS / TS focused
+  ("twbs/bootstrap", "main", "MIT"),
+  ("tailwindlabs/tailwindcss", "main", "MIT"),
+  ("facebook/react", "main", "MIT"),
+  ("sveltejs/svelte", "main", "MIT"),
+  ("axios/axios", "v1.x", "MIT"),
+  ("h5bp/html5-boilerplate", "main", "MIT"),
+  ("jgthms/bulma", "master", "MIT"),
+  ("necolas/normalize.css", "master", "MIT"),
+  ("animate-css/animate.css", "main", "MIT"),
+  ("preactjs/preact", "main", "MIT"),
+  ("jquery/jquery", "main", "MIT"),
+  ("vercel/next.js", "canary", "MIT"),
+  ("remix-run/react-router", "main", "MIT"),
+  ("eslint/eslint", "main", "MIT"),
+  ("lodash/lodash", "main", "MIT"),
+  ("d3/d3", "main", "ISC"),
+  ("chartjs/Chart.js", "master", "MIT"),
+  ("leaflet/Leaflet", "main", "BSD-2-Clause"),
+  ("vitejs/vite", "main", "MIT"),
+  ("nodejs/node", "main", "MIT"),  # large; capped by --github-cap
+  # more languages
+  ("ruby/ruby", "master", "BSD-2-Clause"),
+  ("rails/rails", "main", "MIT"),
+  ("laravel/framework", "12.x", "MIT"),
+  ("django/django", "main", "BSD-3-Clause"),
+  ("spring-projects/spring-boot", "main", "Apache-2.0"),
+  ("dotnet/aspnetcore", "main", "MIT"),
+  ("apple/swift", "main", "Apache-2.0"),
+  ("JetBrains/kotlin", "master", "Apache-2.0"),
+  ("golang/go", "master", "BSD-3-Clause"),
+  ("rust-lang/rust", "master", "Apache-2.0"),
 ]
 SKIP_PARTS = {"node_modules", ".git", "vendor", "__pycache__", ".venv", "dist", "build"}
 SKIP_SUFFIX = (".min.js", ".map", "-lock.json", "package-lock.json", "yarn.lock",
@@ -421,6 +456,77 @@ def build_local(root, out, seen, stats, cap_files):
                 kept += 1
     print(f"    kept {kept} files")
 
+# ---------------------------------------------------------------- Wikipedia / public knowledge
+def build_wikipedia(out, seen, stats, cap=20000):
+    """Fetch Wikipedia article extracts via the public MediaWiki API (no dump download).
+    'Entirety of Wikipedia' is not feasible in one run/disk; this pulls a broad,
+    resumable sample and can be re-run with higher --wiki-cap. Records are tagged
+    knowledge_date=2026-2027 per user request."""
+    print(f"[wikipedia] fetching up to {cap} article extracts via MediaWiki API")
+    api = "https://en.wikipedia.org/w/api.php"
+    headers = {"User-Agent": "coding-dataset-builder/1.0 (public-knowledge snapshot)"}
+    # strategies: allpages sweep (breadth) + random (variety)
+    def api_get(params):
+        params = dict(params, format="json")
+        url = api + "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers=headers)
+        with urlopen_retry(req, timeout=60) as r:
+            return json.load(r)
+
+    kept = 0
+    # 1) allpages sweep
+    apcontinue = None
+    while kept < cap:
+        params = {"action":"query","generator":"allpages","gaplimit":"50","gapnamespace":"0",
+                  "prop":"extracts|info","explaintext":"1","exsectionformat":"plain",
+                  "exchars":"8000","inprop":"url"}
+        if apcontinue: params["gapcontinue"] = apcontinue
+        try:
+            data = api_get(params)
+        except Exception as e:
+            print(f"    wikipedia api error: {e}"); stats["errors"] += 1; break
+        pages = (data.get("query") or {}).get("pages") or {}
+        for _, page in pages.items():
+            title = page.get("title") or ""
+            extract = (page.get("extract") or "").strip()
+            url = page.get("fullurl") or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ','_'))}"
+            if not extract or len(extract) < 200: continue
+            text = f"# {title}\n\n{extract}"
+            if emit(out, seen, stats, source="wikipedia:en", source_url="https://en.wikipedia.org",
+                    license_="CC-BY-SA-4.0", type_="knowledge", language="text",
+                    instruction=title, code=text, url=url, knowledge_date="2026-2027"):
+                kept += 1
+                if kept >= cap: break
+        cont = (data.get("continue") or {}).get("gapcontinue")
+        if not cont or cont == apcontinue: break
+        apcontinue = cont
+        if kept % 1000 == 0 and kept: print(f"    wikipedia kept {kept}...", flush=True)
+        time.sleep(0.1)
+    # 2) random fill if needed
+    tries = 0
+    while kept < cap and tries < (cap * 3):
+        tries += 1
+        try:
+            data = api_get({"action":"query","generator":"random","grnnamespace":"0","grnlimit":"20",
+                            "prop":"extracts|info","explaintext":"1","exchars":"8000","inprop":"url"})
+        except Exception as e:
+            print(f"    wikipedia random error: {e}"); stats["errors"] += 1; break
+        pages = (data.get("query") or {}).get("pages") or {}
+        for _, page in pages.items():
+            title = page.get("title") or ""
+            extract = (page.get("extract") or "").strip()
+            url = page.get("fullurl") or ""
+            if not extract or len(extract) < 200: continue
+            text = f"# {title}\n\n{extract}"
+            if emit(out, seen, stats, source="wikipedia:en", source_url="https://en.wikipedia.org",
+                    license_="CC-BY-SA-4.0", type_="knowledge", language="text",
+                    instruction=title, code=text, url=url, knowledge_date="2026-2027"):
+                kept += 1
+                if kept >= cap: break
+        if kept % 1000 == 0 and kept: print(f"    wikipedia kept {kept}...", flush=True)
+        time.sleep(0.05)
+    print(f"    wikipedia kept {kept}")
+
 # ---------------------------------------------------------------- driver
 def new_stats():
     return {"kept": 0, "skipped_dup": 0, "skipped_empty": 0, "skipped_secret": 0,
@@ -456,12 +562,17 @@ def run(args):
     if args.include_local:
         if not only or "local" in only:
             tasks.append(("local", ("/root",)))
+    if not args.skip_wikipedia:
+        if not only or "wikipedia" in only:
+            tasks.append(("wiki", (args.wiki_cap,)))
 
     for kind, spec in tasks:
         if kind == "hf":
             slug, label = spec["slug"], f"hf:{spec['dataset']}"
         elif kind == "github":
             slug, label = "github-" + spec[0].replace("/", "-"), f"github:{spec[0]}"
+        elif kind == "wiki":
+            slug, label = "wikipedia", "wikipedia:en (public knowledge, 2026-2027 context)"
         else:
             slug, label = "local", "local:/root"
         dest = BY_SOURCE / f"{slug}.jsonl"
@@ -490,6 +601,8 @@ def run(args):
                     build_hf_source(spec, out, seen, stats, args.limit)
                 elif kind == "github":
                     build_github_repo(spec[0], spec[1], spec[2], out, seen, stats, args.github_cap)
+                elif kind == "wiki":
+                    build_wikipedia(out, seen, stats, cap=spec[0])
                 else:
                     build_local(spec[0], out, seen, stats, args.local_cap)
             os.replace(tmp, dest)
@@ -549,6 +662,8 @@ if __name__ == "__main__":
     ap.add_argument("--github-cap", type=int, default=1500, help="max files per GitHub repo")
     ap.add_argument("--local-cap", type=int, default=5000)
     ap.add_argument("--skip-github", action="store_true")
+    ap.add_argument("--skip-wikipedia", action="store_true")
+    ap.add_argument("--wiki-cap", type=int, default=20000, help="max Wikipedia articles to fetch (broad sample; 'entirety' not feasible in one run)")
     ap.add_argument("--include-local", action="store_true", help="also harvest code from /root (secret-scanned)")
     ap.add_argument("--force", action="store_true", help="rebuild per-source files even if present")
     args = ap.parse_args()
