@@ -1,0 +1,95 @@
+name: Build Toren Dataset
+
+on:
+  workflow_dispatch:
+    inputs:
+      wiki_cap:
+        description: "Max Wikipedia articles to fetch (per run)"
+        required: false
+        default: "5000"
+      github_cap:
+        description: "Max files per GitHub repo"
+        required: false
+        default: "800"
+      limit:
+        description: "Per-HF-source row cap (0 = source default)"
+        required: false
+        default: "0"
+      skip_wikipedia:
+        description: "Skip Wikipedia (true/false)"
+        required: false
+        default: "false"
+  schedule:
+    - cron: "17 4 * * 1"   # weekly Monday 04:17 UTC
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyarrow
+
+      - name: Build dataset
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          WIKI_CAP="${{ github.event.inputs.wiki_cap || '5000' }}"
+          GH_CAP="${{ github.event.inputs.github_cap || '800' }}"
+          LIMIT="${{ github.event.inputs.limit || '0' }}"
+          SKIP_WIKI="${{ github.event.inputs.skip_wikipedia || 'false' }}"
+          ARGS="--github-cap ${GH_CAP} --wiki-cap ${WIKI_CAP} --limit ${LIMIT}"
+          if [ "$SKIP_WIKI" = "true" ]; then ARGS="$ARGS --skip-wikipedia"; fi
+          python -u build_dataset.py $ARGS
+
+      - name: Show stats
+        run: |
+          ls -lh data/train.jsonl data/stats.json || true
+          python - <<'PY'
+          import json
+          s=json.load(open('data/stats.json'))
+          print('total_examples', s['total_examples'])
+          print('train_jsonl_mb', s['train_jsonl_mb'])
+          for k,v in list(s.get('languages',{}).items())[:15]:
+              print(' ',k,v)
+          PY
+
+      - name: Package release asset
+        run: |
+          gzip -c data/train.jsonl > train.jsonl.gz
+          ls -lh train.jsonl.gz
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: toren-dataset
+          path: |
+            data/stats.json
+            data/sample.jsonl
+            train.jsonl.gz
+          retention-days: 14
+
+      - name: Create/update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-$(date -u +%Y%m%d-%H%M%S)"
+          TOTAL=$(python -c "import json; print(json.load(open('data/stats.json'))['total_examples'])")
+          MB=$(python -c "import json; print(json.load(open('data/stats.json'))['train_jsonl_mb'])")
+          gh release create "$TAG" train.jsonl.gz data/stats.json \
+            --title "Toren Dataset build (${TOTAL} examples)" \
+            --notes "Automated Toren Dataset build. Examples: ${TOTAL}. Size: ${MB} MB (uncompressed JSONL). See stats.json for breakdown."
