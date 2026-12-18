@@ -494,7 +494,7 @@ def build_wikipedia(out, seen, stats, cap=20000):
             text = f"# {title}\n\n{extract}"
             if emit(out, seen, stats, source="wikipedia:en", source_url="https://en.wikipedia.org",
                     license_="CC-BY-SA-4.0", type_="knowledge", language="text",
-                    instruction=title, code=text, url=url, knowledge_date="2026-2027"):
+                    instruction=title, code=text, url=url, knowledge_date="2026-12-18 (current; horizon 2027)"):
                 kept += 1
                 if kept >= cap: break
         cont = (data.get("continue") or {}).get("gapcontinue")
@@ -520,7 +520,7 @@ def build_wikipedia(out, seen, stats, cap=20000):
             text = f"# {title}\n\n{extract}"
             if emit(out, seen, stats, source="wikipedia:en", source_url="https://en.wikipedia.org",
                     license_="CC-BY-SA-4.0", type_="knowledge", language="text",
-                    instruction=title, code=text, url=url, knowledge_date="2026-2027"):
+                    instruction=title, code=text, url=url, knowledge_date="2026-12-18 (current; horizon 2027)"):
                 kept += 1
                 if kept >= cap: break
         if kept % 1000 == 0 and kept: print(f"    wikipedia kept {kept}...", flush=True)
